@@ -5,13 +5,9 @@ Custom scraper add-on for DocumentCloud.
 import datetime
 import os
 import sys
-from urllib.parse import urlparse
-import logging
 
-from documentcloud import DocumentCloud
 from documentcloud.addon import AddOn
 
-import scrapy
 from scrapy.crawler import CrawlerProcess
 from scrapy.utils.project import get_project_settings
 
@@ -43,7 +39,7 @@ class DiscloseGeorisquesScraper(AddOn):
 
                 sys.exit(1)
         except Exception as e:
-            subject = f"Géorisques Scraper - Error connecting to DocumentCloud"
+            subject = "Géorisques Scraper - Error connecting to DocumentCloud"
             content = f"Error:\n {e.__traceback__}"
             self.send_mail(subject, content)
             sys.exit(1)
@@ -111,7 +107,6 @@ class DiscloseGeorisquesScraper(AddOn):
 
         self.event_data_file = self.data.get("event_data_file")
 
-        self.noindex = self.data.get("noindex")
         self.email_report = self.data.get("email_report")
 
         self.selection_only = self.data.get("selection_only")
@@ -121,7 +116,6 @@ class DiscloseGeorisquesScraper(AddOn):
                 self.project = self.get_project_id()
             except Exception as e:
                 raise Exception("Project error").with_traceback(e.__traceback__)
-                sys.exit(1)
                 # TODO : check user has access to the project
 
             # Check if the user has upload permissions (verified account)
@@ -160,7 +154,6 @@ class DiscloseGeorisquesScraper(AddOn):
             upload_file=self.upload_file,
             upload_event_data=self.upload_event_data,
             event_data_file=self.event_data_file,
-            noindex=self.noindex,
             email_report=self.email_report,
             selection_only=self.selection_only,
         )

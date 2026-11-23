@@ -48,10 +48,6 @@ properties:
     title: JSON file to load event data from
     type: string
     default: event_data.json
-  noindex:
-    title: Hide the documents from DocumentCloud & search engine results
-    type: boolean
-    default: false
   email_report:
     title: Send an email report at the end of each run
     type: boolean

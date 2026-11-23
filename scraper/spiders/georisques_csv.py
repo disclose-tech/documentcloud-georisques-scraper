@@ -1,8 +1,6 @@
 from datetime import datetime
-import json
 import os
 import pandas as pd
-import sys
 import zipfile
 
 import scrapy

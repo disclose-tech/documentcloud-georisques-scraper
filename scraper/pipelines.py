@@ -7,7 +7,6 @@ import unicodedata
 from urllib.parse import urlparse, urlencode
 import logging
 import json
-import hashlib
 
 import ftfy
 from scrapy import Request
@@ -422,7 +421,6 @@ class UploadPipeline(SpiderPipeline):
                 raise Exception("Error loading event data").with_traceback(
                     e.__traceback__
                 )
-                sys.exit(1)
         else:
             # Load from json if present
             try:
@@ -497,7 +495,7 @@ class UploadPipeline(SpiderPipeline):
 
         data = {
             "event_data_key": item["code_aiot"] + "/" + item["identifiant_fichier"],
-            "source_scraper": f"Géorisques Scraper",
+            "source_scraper": "Géorisques Scraper",
             # Metadonnées fichier
             "date": item["date"],
             "datetime": item["datetime"],
@@ -549,7 +547,6 @@ class UploadPipeline(SpiderPipeline):
                     language="fra",
                     access=spider.access_level,
                     data=data,
-                    noindex=spider.noindex,
                 )
         except Exception as e:
             raise Exception("Upload error").with_traceback(e.__traceback__)
@@ -591,7 +588,7 @@ class UploadPipeline(SpiderPipeline):
                     json.dump(spider.event_data, event_data_file)
                     spider.upload_file(event_data_file)
                 spider.logger.info(
-                    f"Uploaded event data to the Documentcloud interface."
+                    "Uploaded event data to the Documentcloud interface."
                 )
 
         if not spider.run_id:
