@@ -516,7 +516,6 @@ class UploadPipeline(SpiderPipeline):
         adapter = ItemAdapter(item)
         if adapter.get("departments"):
             data["departments"] = item["departments"]
-            data["departments_sources"] = "scraper"
 
         # These are not always there
         for k, v in {
