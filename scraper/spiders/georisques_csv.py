@@ -122,6 +122,16 @@ class GeorisquesCSVSpider(scrapy.Spider):
             code_aiot, ()
         ) or file_id in self.event_data.get(code_aiot, ())
 
+    def drop_orphan_documents(self, df_docs, df_installations, csv_name, csv_page):
+        """Skip documents whose installation isn't on the page: .loc would raise and end the crawl."""
+        orphan = ~df_docs["codeAiot"].isin(df_installations.index)
+        if orphan.any():
+            self.logger.warning(
+                f"Page {csv_page}: {orphan.sum()} document(s) in {csv_name} skipped, "
+                f"installation not on the page: {sorted(set(df_docs['codeAiot'][orphan]))}"
+            )
+        return df_docs[~orphan]
+
     def check_upload_limit(self):
         """Closes the spider if the upload limit is attained."""
         if self.upload_limit_attained:
@@ -164,6 +174,18 @@ class GeorisquesCSVSpider(scrapy.Spider):
         df_installations.fillna("", inplace=True)
         df_installations.set_index(keys="codeAiot", inplace=True)
 
+        # Counted before the dedupe: a full page with a duplicate is not the last page
+        page_rows = len(df_installations)
+        # .loc on a repeated codeAiot returns several rows and the page callback raises,
+        # losing every later page: keep the first row, as the metadata updater does
+        duplicated = df_installations.index.duplicated(keep="first")
+        if duplicated.any():
+            self.logger.warning(
+                f"Page {csv_page}: {duplicated.sum()} duplicate installation row(s) dropped, "
+                f"first kept: {sorted(set(df_installations.index[duplicated]))}"
+            )
+            df_installations = df_installations[~duplicated]
+
         # Rubriques ICPE (nomenclature) par installation. Plusieurs lignes par
         # codeAiot (une par alinéa), donc on agrège en un ensemble trié de
         # numeroRubrique uniques.
@@ -194,6 +216,9 @@ class GeorisquesCSVSpider(scrapy.Spider):
             )
             df_docs_inspection.dropna(subset=["url"], axis=0, inplace=True)
             df_docs_inspection.fillna("", inplace=True)
+            df_docs_inspection = self.drop_orphan_documents(
+                df_docs_inspection, df_installations, "inspection.csv", csv_page
+            )
 
             for row in df_docs_inspection.itertuples():
 
@@ -222,6 +247,12 @@ class GeorisquesCSVSpider(scrapy.Spider):
             )
             df_docs_hors_inspection.dropna(subset=["url"], axis=0, inplace=True)
             df_docs_hors_inspection.fillna("", inplace=True)
+            df_docs_hors_inspection = self.drop_orphan_documents(
+                df_docs_hors_inspection,
+                df_installations,
+                "metadataFichierHorsInspection.csv",
+                csv_page,
+            )
 
             for row in df_docs_hors_inspection.itertuples():
                 item = GeorisquesItem(
@@ -242,7 +273,7 @@ class GeorisquesCSVSpider(scrapy.Spider):
 
         # Next page
 
-        if len(df_installations) < PAGE_SIZE:
+        if page_rows < PAGE_SIZE:
             self.logger.debug(f"Page {csv_page} is the last page we need to crawl.")
             crawl_next_api_page = False
         else:
