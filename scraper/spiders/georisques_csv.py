@@ -54,7 +54,8 @@ def add_installation_metadata(item, code_aiot, df_installations, rubriques_by_ai
         "commune": "commune",
         "raisonSociale": "raison_sociale",
     }.items():
-        info_value = df_installations.loc[code_aiot][k]
+        # Trim here so the metadata updater's comparison matches
+        info_value = df_installations.loc[code_aiot][k].strip()
 
         if info_value:
             item[v] = info_value
@@ -201,6 +202,7 @@ class GeorisquesCSVSpider(scrapy.Spider):
         for aiot, num in zip(
             df_rubriques["codeAiot"], df_rubriques["numeroRubrique"]
         ):
+            num = num.strip()
             if num:
                 sets_by_aiot.setdefault(aiot, set()).add(num)
         rubriques_by_aiot = {a: sorted(s) for a, s in sets_by_aiot.items()}

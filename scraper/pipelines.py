@@ -127,7 +127,7 @@ class CleanTextPipeline:
             if isinstance(value, str) and value:
                 # unescape_html=True (not "auto") so entities are always
                 # unescaped, even in values that also contain a literal "<".
-                adapter[field] = ftfy.fix_text(value, unescape_html=True)
+                adapter[field] = ftfy.fix_text(value, unescape_html=True).strip()
         return item
 
 
