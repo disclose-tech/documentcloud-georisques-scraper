@@ -12,7 +12,7 @@ from scrapy.crawler import CrawlerProcess
 from scrapy.utils.project import get_project_settings
 
 from scraper import settings as scraper_settings
-from scraper.spiders.georisques_csv import GeorisquesCSVSpider
+from scraper.spiders.georisques_api import GeorisquesAPISpider
 
 
 class DiscloseGeorisquesScraper(AddOn):
@@ -138,7 +138,7 @@ class DiscloseGeorisquesScraper(AddOn):
         # Launch scraper
 
         process.crawl(
-            GeorisquesCSVSpider,
+            GeorisquesAPISpider,
             target_years=self.target_years,
             upload_limit=self.upload_limit,
             time_limit=self.time_limit,

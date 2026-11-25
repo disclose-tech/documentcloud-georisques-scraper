@@ -74,7 +74,6 @@ ITEM_PIPELINES = {
     "scraper.pipelines.CleanTextPipeline": 110,
     "scraper.pipelines.DocTypePipeline": 115,
     "scraper.pipelines.TitlePipeline": 120,
-    "scraper.pipelines.SourceFilenamePipeline": 200,
     "scraper.pipelines.FullURLPipeline": 300,
     "scraper.pipelines.RaisonSocialePipeline": 320,
     "scraper.pipelines.SelectionOnlyPipeline": 350,
@@ -116,6 +115,7 @@ TELNETCONSOLE_ENABLED = False
 REMOTE_CONTROL_ENABLED = False
 
 RETRY_TIMES = 4
+RETRY_GIVE_UP_LOG_LEVEL = "WARNING"
 
 # Custom settings
 AUTOTHROTTLE_DEBUG = False

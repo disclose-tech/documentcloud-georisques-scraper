@@ -2,9 +2,8 @@
 
 import datetime
 import re
-import os
 import unicodedata
-from urllib.parse import urlparse, urlencode
+from urllib.parse import urlencode
 import logging
 import json
 
@@ -111,11 +110,9 @@ class DateCorrectionPipeline:
 class CleanTextPipeline:
     """Repair encoding artifacts in human-readable text fields.
 
-    The Géorisques source CSVs are mixed-encoding within a single cell: most
-    text is Latin-1 (read correctly), but some establishment names are embedded
-    as UTF-8 bytes (read as mojibake, e.g. "PÃ©zenas"). A handful of fields also
-    contain HTML entities (e.g. "&amp;"). ftfy.fix_text repairs both the partial
-    mojibake and the entities in one pass, and is a no-op on already-correct text.
+    Géorisques's own data holds some UTF-8 read as Latin-1 ("PÃ©zenas") and may hold
+    HTML entities ("&amp;"). ftfy.fix_text repairs both in one pass and leaves correct
+    text unchanged (it also straightens curly quotes: ’ becomes ').
     """
 
     TEXT_FIELDS = ("nom", "raison_sociale", "adresse", "commune")
@@ -187,18 +184,6 @@ class TitlePipeline:
             # DocumentCloud requires a title; type + date, without repeating the type.
             item["original_filename"] = f"{item['original_doc_type']} ({item['date']})"
             item["title"] = f"{item['doc_type']} ({item['date']})"
-        return item
-
-
-class SourceFilenamePipeline:
-    """Adds the source_filename field based on the url."""
-
-    def process_item(self, item):
-
-        path = urlparse(item["url"]).path
-
-        item["source_filename"] = os.path.basename(path)
-
         return item
 
 
@@ -304,10 +289,8 @@ class InseeCodePipeline(SpiderPipeline):
         DropItem for transient failures so the caller does not cache them.
         """
 
-        # Géorisques API CSV endpoint exports in ISO-8859-1; some characters
-        # (i.e. "œ") are stored as a literal "?" in the source CSV,
-        # which the geocoder cannot match. Strip it for the query and remember so we
-        # can back-fill the clean name from the result.
+        # A "?" standing for a lost letter (a few are in Géorisques's own data) defeats the
+        # geocoder: query without it, and take the geocoder's name for the commune
         commune_corrupted = "?" in commune
         commune_query = commune.replace("?", "").strip() if commune_corrupted else commune
 
@@ -502,7 +485,6 @@ class UploadPipeline(SpiderPipeline):
             "file_id": item["identifiant_fichier"],
             "source_file_url": item["url"],
             "source_page_url": item["installation_url"],
-            "source_filename": item["source_filename"],
             "original_filename": item["original_filename"],
             "original_doc_type": item["original_doc_type"],
             "doc_type": item["doc_type"],

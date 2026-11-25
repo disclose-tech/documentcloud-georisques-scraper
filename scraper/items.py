@@ -16,7 +16,6 @@ class GeorisquesItem(Item):
     title = Field()
     original_filename = Field()
     url = Field()
-    source_filename = Field()
     original_doc_type = Field()
     doc_type = Field()
 

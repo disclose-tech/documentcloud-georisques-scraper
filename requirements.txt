@@ -85,15 +85,11 @@ multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
-numpy==2.5.3
-    # via pandas
 packaging==26.3
     # via
     #   incremental
     #   parsel
     #   scrapy
-pandas==3.0.5
-    # via -r requirements.in
 parsel==1.11.0
     # via
     #   itemloaders
@@ -113,9 +109,7 @@ pydispatcher==2.0.7
 pyopenssl==26.4.0
     # via scrapy
 python-dateutil==2.9.0.post0
-    # via
-    #   pandas
-    #   python-documentcloud
+    # via python-documentcloud
 python-documentcloud==4.8.1
     # via -r requirements.in
 python-squarelet==0.6.0
