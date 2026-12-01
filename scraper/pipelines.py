@@ -203,19 +203,6 @@ class FullURLPipeline:
         return item
 
 
-class RaisonSocialePipeline:
-    """Guard against missing raison_sociale. Drop the docs silently for now."""
-
-    def process_item(self, item):
-
-        adapter = ItemAdapter(item)
-
-        if not adapter.get("raison_sociale"):
-            raise SilentDropItem("Missing raison_sociale")
-
-        return item
-
-
 class SelectionOnlyPipeline(SpiderPipeline):
 
     def open_spider(self):
@@ -251,7 +238,8 @@ class InseeCodePipeline(SpiderPipeline):
     async def process_item(self, item):
         adapter = ItemAdapter(item)
 
-        if adapter.get("code_commune_insee"):
+        # A blanked installation's place is withheld, and the metadata updater doesn't geocode it either
+        if adapter.get("code_commune_insee") or not adapter.get("raison_sociale"):
             return item
 
         code_postal = adapter.get("code_postal")
@@ -363,6 +351,11 @@ class TagDepartmentsPipeline:
                 item["departments"] = item["code_commune_insee"][:2]
 
         return item
+
+
+# Name of an installation Géorisques blanked (no raison sociale). Kept identical in the
+# metadata updater (utils.WITHHELD_NAME)
+WITHHELD_NAME = "Exploitant non diffusé"
 
 
 class UploadPipeline(SpiderPipeline):
@@ -523,7 +516,7 @@ class UploadPipeline(SpiderPipeline):
                     item["url"],
                     project=spider.target_project,
                     title=item["title"],
-                    description=f"{item['raison_sociale']} ({item['code_aiot']})",
+                    description=f"{adapter.get('raison_sociale') or WITHHELD_NAME} ({item['code_aiot']})",
                     source="georisques.gouv.fr",
                     # publish_at=item["datetime_dcformat"],
                     language="fra",

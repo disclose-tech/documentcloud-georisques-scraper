@@ -19,4 +19,11 @@ class PoliteLogFormatter(LogFormatter):
             log_format["level"] = (
                 logging.DEBUG
             )  # default is warning but I want to change it to debug
+        # The run logs are public: the item's codes only, never its name or address
+        log_format["msg"] = "Dropped: %(exception)s (%(code_aiot)s/%(file_id)s)"
+        log_format["args"] = {
+            "exception": exception,
+            "code_aiot": item.get("code_aiot"),
+            "file_id": item.get("identifiant_fichier"),
+        }
         return log_format

@@ -75,7 +75,6 @@ ITEM_PIPELINES = {
     "scraper.pipelines.DocTypePipeline": 115,
     "scraper.pipelines.TitlePipeline": 120,
     "scraper.pipelines.FullURLPipeline": 300,
-    "scraper.pipelines.RaisonSocialePipeline": 320,
     "scraper.pipelines.SelectionOnlyPipeline": 350,
     "scraper.pipelines.InseeCodePipeline": 380,
     "scraper.pipelines.UploadLimitPipeline": 400,
