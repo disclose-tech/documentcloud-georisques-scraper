@@ -1,7 +1,9 @@
 """Event data helpers, shared by the UploadPipeline and the archive refresh script.
 
 Event data is a dict {code_aiot: [identifiant_fichier, ...]} of the documents already
-uploaded, grouped by installation.
+uploaded, grouped by installation. A document from a ZIP is listed as
+`<identifiant_fichier>/<path in the archive>`; the archive's own id is added once all its
+documents are in.
 
 It is split in two:
 - the archive (event_data/archive.json), committed in the repo and loaded from disk

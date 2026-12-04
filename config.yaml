@@ -52,10 +52,6 @@ properties:
     title: Send an email report at the end of each run
     type: boolean
     default: false
-  selection_only:
-    title: Importer uniquement les documents d'installations listées dans selection_installations.json
-    type: boolean
-    default: false
 required: 
   - project
 categories: 

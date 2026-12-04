@@ -34,6 +34,9 @@ DOWNLOAD_DELAY = 1.5
 # CONCURRENT_REQUESTS_PER_DOMAIN = 16
 # CONCURRENT_REQUESTS_PER_IP = 16
 
+# One ZIP download at a time (the spider's ARCHIVE_SLOT): each is held in memory
+DOWNLOAD_SLOTS = {"georisques-archives": {"concurrency": 1}}
+
 # Disable cookies (enabled by default)
 # Set to false following advice from Scrapy's docs
 # https://docs.scrapy.org/en/latest/topics/practices.html#avoiding-getting-banned
@@ -75,7 +78,6 @@ ITEM_PIPELINES = {
     "scraper.pipelines.DocTypePipeline": 115,
     "scraper.pipelines.TitlePipeline": 120,
     "scraper.pipelines.FullURLPipeline": 300,
-    "scraper.pipelines.SelectionOnlyPipeline": 350,
     "scraper.pipelines.InseeCodePipeline": 380,
     "scraper.pipelines.UploadLimitPipeline": 400,
     "scraper.pipelines.TagDepartmentsPipeline": 500,

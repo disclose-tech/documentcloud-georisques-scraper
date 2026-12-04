@@ -109,8 +109,6 @@ class DiscloseGeorisquesScraper(AddOn):
 
         self.email_report = self.data.get("email_report")
 
-        self.selection_only = self.data.get("selection_only")
-
         if not self.dry_run:
             try:
                 self.project = self.get_project_id()
@@ -155,7 +153,6 @@ class DiscloseGeorisquesScraper(AddOn):
             upload_event_data=self.upload_event_data,
             event_data_file=self.event_data_file,
             email_report=self.email_report,
-            selection_only=self.selection_only,
         )
 
         # Run

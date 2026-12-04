@@ -1,13 +1,21 @@
 """Crawls the Géorisques installations API and yields one item per document not uploaded yet."""
 
+from collections import Counter
 from datetime import datetime
+import io
 import math
+import os
 import re
+import shutil
+import tempfile
+import zipfile
 
 import scrapy
 from scrapy import signals
-from scrapy.exceptions import CloseSpider, DontCloseSpider
+from scrapy.exceptions import CloseSpider, DontCloseSpider, DownloadCancelledError, StopDownload
 
+from ..archives import MAX_ARCHIVE_SIZE, unpack_zip
+from ..file_types import PROBE_SIZE, UNKNOWN_CONTAINER, sniff, detect_office_type
 from ..items import GeorisquesItem
 
 # The JSON API, not the CSV export: the export is Latin-1 and writes "?" for every
@@ -45,6 +53,16 @@ INSTALLATION_COLUMNS = {
 }
 
 INSTALLATION_PAGE_URL = "https://www.georisques.gouv.fr/risques/installations/donnees/details/{code_aiot}"
+
+ARCHIVE_DOWNLOAD_TIMEOUT = 900
+
+# Download slot limited to one ZIP at a time (settings.DOWNLOAD_SLOTS): each is held in memory
+ARCHIVE_SLOT = "georisques-archives"
+
+
+def build_zip_key(file_id, zip_path):
+    """Event-data entry of a document from a ZIP."""
+    return f"{file_id}/{zip_path}"
 
 # Start of synchronized block
 
@@ -172,11 +190,17 @@ class GeorisquesAPISpider(scrapy.Spider):
         self.put_aside = []
         self.retry_round = 0
         self.retry_waiting = False
+        self.file_types = Counter()
+        self.archives = {}  # file_id -> what its archive held, for the report
+        self.not_uploaded = []  # (item, reason, given up) for each new file left out
+        self.event_data_changed = False  # Set when the spider itself records a file in event data
+        self.work_dir = None
 
     @classmethod
     def from_crawler(cls, crawler, *args, **kwargs):
         spider = super().from_crawler(crawler, *args, **kwargs)
         crawler.signals.connect(spider.retry_put_aside, signal=signals.spider_idle)
+        crawler.signals.connect(spider.stop_probe, signal=signals.bytes_received)
         return spider
 
     def time_limit_reached(self):
@@ -202,6 +226,9 @@ class GeorisquesAPISpider(scrapy.Spider):
         return file_id in self.archived_event_data.get(
             code_aiot, ()
         ) or file_id in self.event_data.get(code_aiot, ())
+
+    def is_doc_from_zip_known(self, code_aiot, file_id, zip_path):
+        return self.is_known(code_aiot, build_zip_key(file_id, zip_path))
 
     def check_upload_limit(self):
         """Closes the spider if the upload limit is attained."""
@@ -265,7 +292,7 @@ class GeorisquesAPISpider(scrapy.Spider):
         self.logger.info(f"Processing page {page}/{self.last_page}...")
 
         yield from self.next_page(page)
-        yield from self.document_items(body["data"])
+        yield from self.probe_new_files(body["data"])
 
     def page_failed(self, failure):
         yield from self.split(failure.request.cb_kwargs["page"], repr(failure.value))
@@ -296,7 +323,7 @@ class GeorisquesAPISpider(scrapy.Spider):
             self.put_aside_or_give_up(response.request, "its body was cut short")
         else:
             self.logger.info(f"Processing page {page}/{self.last_page} as {SPLIT_SIZE}-row page {split_page}...")
-            yield from self.document_items(body["data"])
+            yield from self.probe_new_files(body["data"])
 
     def split_failed(self, failure):
         self.put_aside_or_give_up(failure.request, repr(failure.value))
@@ -347,8 +374,8 @@ class GeorisquesAPISpider(scrapy.Spider):
 
     # --- Items ------------------------------------------------------------------
 
-    def document_items(self, records):
-        """One item per document with a file that isn't uploaded yet, for these installation records."""
+    def probe_new_files(self, records):
+        """A probe of each file not uploaded yet, for these installation records."""
         for record in records:
             code_aiot = record["codeAIOT"]
             # Offset paging while Géorisques writes can return an installation twice
@@ -375,7 +402,7 @@ class GeorisquesAPISpider(scrapy.Spider):
                     original_doc_type="Rapport d'inspection",
                 )
                 if not self.is_known(code_aiot, item["identifiant_fichier"]):
-                    yield add_installation_metadata(item, row, rubriques)
+                    yield self.build_probe_request(add_installation_metadata(item, row, rubriques))
 
             # Documents hors inspection
             for file in record.get("documentsHorsInspection") or []:
@@ -390,9 +417,150 @@ class GeorisquesAPISpider(scrapy.Spider):
                     original_doc_type=column_value(file.get("typeFichier")),
                 )
                 if not self.is_known(code_aiot, item["identifiant_fichier"]):
-                    yield add_installation_metadata(item, row, rubriques)
+                    yield self.build_probe_request(add_installation_metadata(item, row, rubriques))
+
+    # --- File types ---------------------------------------------------------------
+
+    def build_probe_request(self, item):
+        """Fetch the file's first bytes: its name and headers always say PDF."""
+        return scrapy.Request(
+            item["url"],
+            callback=self.parse_probe,
+            errback=self.handle_failed_download,
+            cb_kwargs=dict(item=item),
+            # A compressed body cut short wouldn't decompress
+            headers={"Accept-Encoding": "identity"},
+            meta={"probe": True, "max_retry_times": 1},
+            dont_filter=True,
+        )
+
+    def stop_probe(self, data, request, spider):
+        """On bytes_received: cut a probe once PROBE_SIZE bytes are in (Géorisques ignores Range)."""
+        if not request.meta.get("probe"):
+            return
+        # Retries and redirects copy the meta shallowly, so this dict is shared: count each attempt apart
+        received = request.meta.setdefault("probe_received", {})
+        attempt = (request.meta.get("retry_times", 0), request.meta.get("redirect_times", 0))
+        received[attempt] = received.get(attempt, 0) + len(data)
+        if received[attempt] >= PROBE_SIZE:
+            raise StopDownload(fail=False)
+
+    def parse_probe(self, response, item):
+        self.check_upload_limit()
+        self.check_time_limit()
+
+        extension = sniff(response.body)
+        self.file_types[extension or "unknown"] += 1
+        if extension == "zip":
+            yield scrapy.Request(
+                item["url"],
+                callback=self.parse_archive,
+                errback=self.handle_failed_download,
+                cb_kwargs=dict(item=item),
+                meta={
+                    "download_maxsize": MAX_ARCHIVE_SIZE,
+                    "download_timeout": ARCHIVE_DOWNLOAD_TIMEOUT,
+                    "download_slot": ARCHIVE_SLOT,
+                    "max_retry_times": 1,
+                },
+                dont_filter=True,
+            )
+        elif extension:
+            if extension != "pdf":
+                item["original_extension"] = extension
+            yield item
+        elif not response.body or response.body.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
+            # Likely a temporary error page served instead of the file
+            self.leave_out(item, "empty answer" if not response.body else "HTML page instead of the file")
+        else:
+            self.leave_out(item, "unknown file type", give_up=True)
+
+    def parse_archive(self, response, item):
+        self.check_upload_limit()
+        self.check_time_limit()
+
+        unpacked = None
+        try:
+            with zipfile.ZipFile(io.BytesIO(response.body)) as archive:
+                kind = detect_office_type(archive)
+                if not kind:
+                    if self.work_dir is None:
+                        self.work_dir = tempfile.mkdtemp(prefix="georisques-archives-")
+                    unpacked = unpack_zip(archive, tempfile.mkdtemp(dir=self.work_dir))
+        
+        # Guard against corrupted archives
+        except Exception as e:
+            self.leave_out(item, f"unreadable ZIP ({e.__class__.__name__})", give_up=True)
+            return
+        if kind == UNKNOWN_CONTAINER:
+            self.leave_out(item, "unsupported office document", give_up=True)
+        elif kind:
+            item["original_extension"] = kind
+            yield item
+        else:
+            yield from self.make_items_from_zip(item, unpacked)
+
+    def make_items_from_zip(self, item, unpacked):
+        """One item per document of the archive not uploaded yet."""
+        code_aiot, file_id = item["code_aiot"], item["identifiant_fichier"]
+        supported = [zip_path for zip_path, _, _ in unpacked.documents]
+        self.archives[file_id] = {"item": item, "supported": supported, "skipped": unpacked.skipped}
+        if not supported:
+            self.leave_out(item, "ZIP with no supported document", give_up=True)
+            return
+
+        new = 0
+        for zip_path, local_path, extension in unpacked.documents:
+            if self.is_doc_from_zip_known(code_aiot, file_id, zip_path):
+                os.remove(local_path)
+                continue
+            new += 1
+            document = item.copy()
+            document["zip_path"] = zip_path
+            document["local_file_path"] = local_path
+            document["original_extension"] = extension
+            document["zip_supported_paths"] = supported
+            yield document
+
+        self.logger.info(
+            f"File {code_aiot}/{file_id} is a ZIP: {len(supported)} document(s), {new} new, "
+            f"{len(unpacked.skipped)} left out."
+        )
+        if not new:
+            # Every document is in, but the archive wasn't recorded complete (its contents changed)
+            self.mark_done_without_upload(code_aiot, file_id)
+
+    def handle_failed_download(self, failure):
+        item = failure.request.cb_kwargs["item"]
+        if failure.check(DownloadCancelledError):
+            self.leave_out(item, f"ZIP over {MAX_ARCHIVE_SIZE // 2**20} MB", give_up=True)
+            return
+        response = getattr(failure.value, "response", None)
+        reason = f"HTTP {response.status}" if response is not None else failure.value.__class__.__name__
+        self.leave_out(item, f"download failed ({reason})")
+
+    def leave_out(self, item, reason, give_up=False):
+        """A new file not uploaded, logged and reported. Given up: recorded as done, never fetched again;
+        else fetched again next run (a failed download may work then)."""
+        if give_up:
+            self.mark_done_without_upload(item["code_aiot"], item["identifiant_fichier"])
+        verdict = "given up" if give_up else "tried again next run"
+        self.logger.warning(
+            f"File {item['code_aiot']}/{item['identifiant_fichier']} not uploaded: {reason} ({verdict})."
+        )
+        self.not_uploaded.append((item, reason, give_up))
+
+    def mark_done_without_upload(self, code_aiot, file_id):
+        """Mark a file as done in event data without uploading anything."""
+        self.event_data.setdefault(code_aiot, []).append(file_id)
+        self.event_data_changed = True
 
     def closed(self, reason):
+        if self.work_dir:
+            shutil.rmtree(self.work_dir, ignore_errors=True)
+        if self.file_types:
+            types = ", ".join(f"{extension} {count}" for extension, count in self.file_types.most_common())
+            self.logger.info(f"New files by type: {types}.")
         self.logger.info(
             f"Read {len(self.seen_installations)} installations of the {self.results} Géorisques counts "
             f"({self.last_page} pages of {PAGE_SIZE}, {self.split_pages} fetched as pages of {SPLIT_SIZE}, "

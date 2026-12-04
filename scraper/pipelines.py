@@ -1,6 +1,7 @@
 # Item Pipelines
 
 import datetime
+import os
 import re
 import unicodedata
 from urllib.parse import urlencode
@@ -14,7 +15,9 @@ from itemadapter import ItemAdapter
 
 from .date_corrections import DATE_CORRECTIONS
 from .event_data import load_archive
+from .file_types import is_supported
 from .log import SilentDropItem
+from .spiders.georisques_api import build_zip_key
 
 
 # File extensions to drop from the end of a title. Whitelisted deliberately:
@@ -184,6 +187,14 @@ class TitlePipeline:
             # DocumentCloud requires a title; type + date, without repeating the type.
             item["original_filename"] = f"{item['original_doc_type']} ({item['date']})"
             item["title"] = f"{item['doc_type']} ({item['date']})"
+        zip_path = ItemAdapter(item).get("zip_path")
+        if zip_path:
+            # Titled from its own path in the archive, cleaned as CleanTextPipeline cleans `nom`;
+            # original_filename keeps the archive's name
+            stem, extension = os.path.splitext(zip_path)
+            name = stem if is_supported(extension.lstrip(".").lower()) else zip_path
+            name = ftfy.fix_text(name, unescape_html=True).strip()
+            item["title"] = build_title(item["doc_type"], name.replace("/", " - "))
         return item
 
 
@@ -201,25 +212,6 @@ class FullURLPipeline:
             )
 
         return item
-
-
-class SelectionOnlyPipeline(SpiderPipeline):
-
-    def open_spider(self):
-
-        if self.spider.selection_only:
-
-            with open("selection_installations.json", "r") as json_file:
-                self.selection = json.load(json_file)
-
-    def process_item(self, item):
-        if self.spider.selection_only:
-            if item["code_aiot"] in self.selection:
-                return item
-            else:
-                raise SilentDropItem("Installation not in selection")
-        else:
-            return item
 
 
 class InseeCodePipeline(SpiderPipeline):
@@ -357,6 +349,9 @@ class TagDepartmentsPipeline:
 # metadata updater (utils.WITHHELD_NAME)
 WITHHELD_NAME = "Exploitant non diffusé"
 
+# DocumentCloud refuses a `data` value longer than this; a path in a ZIP could exceed it
+DC_MAX_DATA_LENGTH = 300
+
 
 class UploadPipeline(SpiderPipeline):
     """Upload document to DocumentCloud & store event data."""
@@ -460,6 +455,11 @@ class UploadPipeline(SpiderPipeline):
                 f"{len(json.dumps(spider.event_data)) / 1000:.1f} KB)"
             )
 
+    def add_to_event_data(self, code_aiot, key):
+        """Add a file id, or a ZIP document's key (build_zip_key), to the event data."""
+        self.spider.event_data.setdefault(code_aiot, []).append(key)
+        self.has_unsaved_changes = True
+
     def process_item(self, item):
 
         spider = self.spider
@@ -469,8 +469,12 @@ class UploadPipeline(SpiderPipeline):
         if spider.time_limit_reached():
             raise SilentDropItem("Time limit reached.")
 
+        adapter = ItemAdapter(item)
+        zip_path = adapter.get("zip_path")
+        key = build_zip_key(item["identifiant_fichier"], zip_path) if zip_path else item["identifiant_fichier"]
+
         data = {
-            "event_data_key": item["code_aiot"] + "/" + item["identifiant_fichier"],
+            "event_data_key": (item["code_aiot"] + "/" + key)[:DC_MAX_DATA_LENGTH],
             "source_scraper": "Géorisques Scraper",
             # Metadonnées fichier
             "date": item["date"],
@@ -485,8 +489,9 @@ class UploadPipeline(SpiderPipeline):
             # Metadonnées installation
             "installation_aiot_code": item["code_aiot"],
         }
+        if zip_path:
+            data["source_file_zip_path"] = zip_path[:DC_MAX_DATA_LENGTH]
 
-        adapter = ItemAdapter(item)
         if adapter.get("departments"):
             data["departments"] = item["departments"]
 
@@ -510,10 +515,15 @@ class UploadPipeline(SpiderPipeline):
             if adapter.get(k):
                 data[v] = item[k]
 
+        upload_options = {}
+        if adapter.get("original_extension"):
+            upload_options["original_extension"] = item["original_extension"]
+
         try:
             if not spider.dry_run:
                 spider.client.documents.upload(
-                    item["url"],
+                    adapter.get("local_file_path") or item["url"],
+                    **upload_options,
                     project=spider.target_project,
                     title=item["title"],
                     description=f"{adapter.get('raison_sociale') or WITHHELD_NAME} ({item['code_aiot']})",
@@ -529,16 +539,23 @@ class UploadPipeline(SpiderPipeline):
         else:  # No upload error, add to event_data
             spider.logger.debug(f"Uploaded {item['url']} to DocumentCloud")
 
-            if not item["code_aiot"] in spider.event_data:
-                spider.event_data[item["code_aiot"]] = [item["identifiant_fichier"]]
-            else:
-                spider.event_data[item["code_aiot"]].append(item["identifiant_fichier"])
-            self.has_unsaved_changes = True
+            self.add_to_event_data(item["code_aiot"], key)
             self.unsaved_uploads += 1
 
-            # Save event data by batches of uploads
-            if self.unsaved_uploads >= self.EVENT_DATA_SAVE_INTERVAL:
+            # A ZIP counts as uploaded once all its documents are, in this run or an earlier one
+            if zip_path and all(
+                spider.is_doc_from_zip_known(item["code_aiot"], item["identifiant_fichier"], path)
+                for path in item["zip_supported_paths"]
+            ):
+                self.add_to_event_data(item["code_aiot"], item["identifiant_fichier"])
                 self.store_event_data()
+            # Save event data by batches of uploads
+            elif self.unsaved_uploads >= self.EVENT_DATA_SAVE_INTERVAL:
+                self.store_event_data()
+
+        finally:
+            if adapter.get("local_file_path") and os.path.exists(item["local_file_path"]):
+                os.remove(item["local_file_path"])
 
         return item
 
@@ -548,7 +565,7 @@ class UploadPipeline(SpiderPipeline):
         spider = self.spider
 
         if not spider.dry_run and spider.run_id:
-            if self.has_unsaved_changes:
+            if self.has_unsaved_changes or spider.event_data_changed:
                 self.store_event_data()
             else:
                 spider.logger.info("No changes to event data, not storing it.")
@@ -603,6 +620,16 @@ class MailPipeline(SpiderPipeline):
 
             return item_string
 
+        def print_file(item):
+            """A file the spider left out, before the pipelines named and titled it."""
+            return f"""
+            nom: {item["nom"]}
+            original_doc_type: {item["original_doc_type"]}
+            publication_date: {item["date"]}
+            source_file_url: {item["url"]}
+            source_page_url: {item["installation_url"]}
+            """
+
         subject = f"Géorisques Scraper {str(spider.target_years[0])}-{str(spider.target_years[-1])} (New: {len(self.items_ok)}) [{spider.run_name}]"
 
         errors_content = f"ERRORS ({len(self.items_with_error)})\n\n" + "\n\n".join(
@@ -613,9 +640,34 @@ class MailPipeline(SpiderPipeline):
             [print_item(item) for item in self.items_ok]
         )
 
+        not_uploaded_content = f"NOT UPLOADED ({len(spider.not_uploaded)})\n\n" + "\n\n".join(
+            [
+                f"{reason} ({'given up' if given_up else 'tried again next run'})\n{print_file(item)}"
+                for item, reason, given_up in spider.not_uploaded
+            ]
+        )
+
+        partial = []
+        for file_id, archive in spider.archives.items():
+            item = archive["item"]
+            if not archive["supported"] or spider.is_known(item["code_aiot"], file_id):
+                continue
+            done = sum(spider.is_doc_from_zip_known(item["code_aiot"], file_id, path) for path in archive["supported"])
+            partial.append(f"{done} of {len(archive['supported'])} documents\n{print_file(item)}")
+        partial_content = f"PARTIALLY UPLOADED ZIPS ({len(partial)}), the rest tried again next run\n\n" + "\n\n".join(partial)
+
+        left_out = [
+            f"{archive['item']['url']}: {zip_path} ({reason})"
+            for archive in spider.archives.values()
+            for zip_path, reason in archive["skipped"]
+        ]
+        left_out_content = f"FROM ZIPS, NEVER UPLOADED ({len(left_out)})\n\n" + "\n".join(left_out)
+
         start_content = f"Géorisques Scraper Addon Run {spider.run_id}"
 
-        content = "\n\n".join([start_content, errors_content, ok_content])
+        content = "\n\n".join(
+            [start_content, errors_content, not_uploaded_content, partial_content, left_out_content, ok_content]
+        )
 
         if not spider.dry_run and spider.email_report:
             spider.send_mail(subject, content)

@@ -19,6 +19,11 @@ class GeorisquesItem(Item):
     original_doc_type = Field()
     doc_type = Field()
 
+    original_extension = Field()
+    zip_path = Field()
+    local_file_path = Field()
+    zip_supported_paths = Field()
+
     # Installation metadata
     raison_sociale = Field()
     adresse = Field()
